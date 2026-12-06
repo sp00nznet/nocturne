@@ -68,7 +68,15 @@ static LRESULT CALLBACK game_side(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return CallWindowProcA(g_game_proc, h, m, wp, lp);
 }
 
-void noct_window_ready(HWND wnd) { if (!g_noct_wnd) g_noct_wnd = wnd; }
+/* An unattended run (--key, --shot) may start without the foreground (a
+ * scheduled task, a desktop of its own), and the engine sleeps while it is
+ * inactive: told it is active from the start. */
+static int g_unattended;
+void noct_window_ready(HWND wnd) {
+    if (g_noct_wnd) return;
+    g_noct_wnd = wnd;
+    if (g_unattended) PostMessageA(wnd, WM_ACTIVATEAPP, TRUE, 0);
+}
 
 #define OWNED(h) (!g_noct_classic && g_present_owns_window && (HWND)(uintptr_t)(h) == g_noct_wnd)
 
@@ -405,10 +413,11 @@ static int host_main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--game") && i + 1 < argc) game = argv[++i];
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) g_watchdog_s = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--shot") && i + 2 < argc && g_shots < 16) {
+            g_unattended = 1;
             g_shot_s[g_shots] = (DWORD)atof(argv[++i]);
             GetFullPathNameA(argv[++i], MAX_PATH, g_shot_file[g_shots++], NULL);
         }
-        else if (!strcmp(argv[i], "--key") && i + 1 < argc) { if (!add_key(argv[++i])) return usage(); }
+        else if (!strcmp(argv[i], "--key") && i + 1 < argc) { g_unattended = 1; if (!add_key(argv[++i])) return usage(); }
         else if (!strcmp(argv[i], "--fps")) g_fps = 1;
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
         else if (!strcmp(argv[i], "--native-trace")) native32_trace_native = 1;

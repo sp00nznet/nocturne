@@ -155,3 +155,12 @@ rather than the C heap, to keep it from moving the game's allocations, but the
 fault came back after that: the bad edge is upstream, in the game or the lift
 (a float-to-int conversion out of range is the first suspect), and not found
 yet.
+
+## --classic
+
+The original 640x480 window, without the presenter or the pad. Started by a
+scheduled task the window is not in the foreground, and the engine sleeps
+while it is inactive: an unattended run (`--key`, `--shot`) now tells the
+window it is active as soon as it exists. Checked on the VM's desktop: the
+logos play through the engine's own MCI movie window, then the menus at about
+160 frames a second (2D, no Direct3D).
