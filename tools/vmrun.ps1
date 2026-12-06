@@ -26,6 +26,7 @@ if ($Desktop) {
     while (((Get-Date) - $t0).TotalSeconds -lt $Secs -and (Get-Process nocturne_recomp -ErrorAction SilentlyContinue)) { Start-Sleep 2 }
     Get-Process nocturne_recomp -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     schtasks /End /TN netlab-nocturne 2>$null | Out-Null
+    schtasks /Change /TN netlab-nocturne /DISABLE 2>$null | Out-Null   # else its 23:59 trigger starts the game again
     Start-Sleep 1
     Add-Content $log ("[vmrun] desktop run ended after {0:n0} s" -f ((Get-Date) - $t0).TotalSeconds)
     exit 0
