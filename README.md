@@ -16,8 +16,9 @@ starts Volume 1 and plays its opening in the Spookhouse HQ: the intro
 cinematic with subtitles, then the Stranger under the player's control,
 walked from the Colonel's office to the front desk. Tested only on netlab VMs
 without a GPU (Direct3D on WARP, about 5 frames a second), not yet on real
-hardware. It can still crash in the HQ: about one run in three in session-0
-tests faulted in a z-buffer span routine (docs/bringup.md, "Open").
+hardware. Needs pcrecomp main with #255 (exact 8-byte x87 copies); without it
+the HQ crashed about one run in three and the 3D frames had vertical stripes
+(docs/bringup.md, "A span 65,535 pixels long").
 
 ![The main menu](docs/img/menu.png)
 ![Volume 1's opening in the Spookhouse HQ, recompiled](docs/img/hq.png)
@@ -29,7 +30,7 @@ tests faulted in a z-buffer span routine (docs/bringup.md, "Open").
 | Lift | 13,245 functions in the dispatch table (5,383 lifted bodies, 7,862 aliases into them), **0 errors**; pcrecomp `disasm32` and `drive32`, seeded from Watcom's static-initializer table |
 | Host | pcrecomp `native32`, 32-bit, the guest mapped 1:1 at 0x00400000; every import bound |
 | Boot | the engine's own start-up to the TRI logo, the main menu and the story menu |
-| In game | Volume 1: the loading screen, the HQ cinematic with subtitles, the HQ under keyboard control; an intermittent crash in a span routine |
+| In game | Volume 1: the loading screen, the HQ cinematic with subtitles, the HQ under keyboard control; 11 HQ runs in a row with no fault |
 | Renderer | `tridx7.dll`'s API on Direct3D 9; with no D3D9 device (or `--software`) the engine's own software renderer |
 | Window | pcrecomp's shared presenter: resizable, any size, the 4:3 picture kept whole; Alt+Enter full screen, F10 settings; `--classic` the original window |
 | Pad | an Xbox controller as the game's default keys (`controller.ini`, F10 to edit); not yet tried with a real pad |

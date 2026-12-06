@@ -38,6 +38,12 @@ versions follow [SemVer](https://semver.org/).
   still answered by the Direct3D 9 port (`src/runtime/renderer.c`). Frames from both go
   through pcrecomp's shared presenter (a window, or full screen with Alt+Enter; F10 for settings; F11 and F12 stay the game's gamma keys).
 
+### Fixed
+
+- The HQ crash (about one run in three) and the vertical stripes on 3D frames: both were 8-byte
+  `fild`/`fistp` copies rounding through a double, fixed in pcrecomp #255; Setup now asks for
+  a pcrecomp that has it.
+
 ### Removed
 
 - The IDA scripts (`tools/ida_name_from_asserts.py`, and `tools/mine_symbols.py` that fed it), `gen_imports.py` and the x64 runtime

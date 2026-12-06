@@ -144,17 +144,34 @@ the room's ambience) with broadband events on top (the Colonel's lines, the
 door, the steps). Being one mix, the WAV cannot label them apart. Short gaps
 where the stream ran dry line up with the frame stalls at 4.7 fps on WARP.
 
-## Open: a span filler that runs off its row
+## A span 65,535 pixels long
 
-Three of the last seven session-0 HQ runs (with the tap and without) faulted in the
-same place, `sub_00463829`, a z-buffer span filler that the engine calls in
-both renderers: the span's start and length come in out of range (x 0x591 on
-a 640-wide row, a length of 56,305) and it reads into an unmapped page. The
-tap's memory now comes from a reservation at the top of the address space
-rather than the C heap, to keep it from moving the game's allocations, but the
-fault came back after that: the bad edge is upstream, in the game or the lift
-(a float-to-int conversion out of range is the first suspect), and not found
-yet.
+About one HQ run in three faulted in `sub_00463829`, the span filler both
+renderers call: a span came in with x near 0 and a length near 65,535, and it
+read into an unmapped page. A probe on it logged each bad polygon with its
+vertices, and traced them back:
+
+- The clipper (0x55CEB0) marks a vertex it made with sx = -1, meaning "project
+  me" (the rasterizer at 0x561720 projects those), and leaves sy as it was.
+- Watcom copies the 0x30-byte vertices 8 bytes at a time, `fild qword` then
+  `fistp qword`. pcrecomp keeps a `fild qword` value's 64 bits in a shadow
+  beside the double, so that copy is exact, and the `fistp` used the shadow
+  only when st0 still equalled `(double)shadow`.
+- clang-cl for i686 builds the host for the x87, not SSE2, so `(double)shadow`
+  stayed in a register with all 64 bits and never equalled the rounded st0
+  past 2^53. The copy rounded: sy:sx = 0x007FFFFF:FFFFFFFF came out as
+  0x00800000:00000000, sx = 0 and the flag gone.
+- Unprojected, the edge ended at x = 0, outside the 1-pixel guard band; a
+  fraction below zero went through the routine's unsigned `shr 16` as 65,535.
+
+pcrecomp #255 puts the shadow through a double in memory before the compare.
+A probe on the `fistp` then found a second loss: `fld st(i)` pushed the value
+without its shadow, and Watcom's `memset` stores its 8-byte pattern with
+`fld st(0); fistp qword`, so every eighth byte of a fill came out 0x00 (a
+0x0C fill as 0x0C0C0C0C0C0C0C00). That was the 16-pixel vertical stripes on
+every 3D frame, and the half-transparent figures. #255 copies the shadow on
+`fld st(i)` and `fcmovcc` too. After it: 11 HQ runs in a row on the desktop
+path with a walk in each, no fault, and no stripes.
 
 ## --classic
 

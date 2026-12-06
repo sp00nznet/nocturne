@@ -121,6 +121,7 @@ $need = @(@('the headless desktop', 'runtime\native32\native32.c', 'native32_hea
           @('the shared module loader', 'runtime\native32\modules32.c', 'native32_modules_map'),
           @('the shared presenter', 'runtime\present\present_win.c', 'present_attach'),
           @('the shared lift driver', 'tools\lift\drive32.py', 'lift_image'),
+          @('exact fild/fistp copies (#255)', 'runtime\recomp32\recomp_types.h', 'as_pushed'),
           @('the InstallShield reader', 'tools\assets\isextract.py', 'discover_volumes'))
 function Missing { @($need | Where-Object {
   $f = Join-Path $Toolkit $_[1]
