@@ -1,0 +1,17 @@
+{
+  "title": "Nocturne",
+  "repo": "sp00nznet/nocturne",
+  "accent": "#6f8f3a",
+  "note": {
+    "windows": "Point it at your two Nocturne CDs (1999): the folder holding both disc images (.mdf, .iso or .bin), a disc drive (it asks for disc 2), or a full install made from the discs without the 1.01 patch. The discs' own installer is not run. The build takes 15 to 40 minutes and about 4 GB. Python and the Visual Studio Build Tools are installed if they are missing; the Build Tools are about 3 GB, and Windows asks for permission once. Early: it plays the opening of Volume 1."
+  },
+  "game": {
+    "name": "Nocturne (1999, the two CDs, version 1.0)",
+    "files": ["nocturne.exe|DATA1.HDR|*.mdf|*.iso|*.bin"]
+  },
+  "sources": [{ "repo": "sp00nznet/pcrecomp", "ref": "main", "dir": "pcrecomp" }],
+  "setup": {
+    "windows": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools\setup.ps1", "-Yes", "-GameDir", "{game}"]
+  },
+  "play": "Nocturne.lnk"
+}

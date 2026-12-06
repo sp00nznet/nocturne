@@ -3,8 +3,8 @@
  *
  * nocturne.ini names a renderer DLL (tridx7.dll) exporting 37 cdecl APIDLL*
  * functions. Those DLLs are 32-bit DirectX 6 code and cannot load into this
- * x64 process, so LoadLibraryA hands back a token and GetProcAddress hands back
- * host thunks into the functions below. docs/RENDERER_API.md is the contract;
+ * process (they are the original code, and DirectX 6), so LoadLibraryA hands back
+ * a token and GetProcAddress the shims below (host.c). docs/RENDERER_API.md is the contract;
  * section numbers in comments refer to it.
  *
  * Direct3D 9 fixed function is the closest living relative of what tridx7
@@ -13,9 +13,10 @@
  *
  * The one real translation is frame access. The exe draws its 2D (HUD, menus,
  * movies) by writing into the back buffer through its own row table, and every
- * address it holds is a 32-bit simulated one. lockFrame therefore reads the
- * back buffer back into an arena buffer and points the row table at that;
- * unlockFrame uploads it again.
+ * address it holds is a guest one. lockFrame therefore reads the back buffer
+ * back into memory of its own and points the row table at that; unlockFrame
+ * uploads it again. Every finished frame is read back once more and handed to
+ * noct_show (host.c), so the 3D goes through the same presenter as the 2D.
  */
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
@@ -25,22 +26,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "recomp_types.h"
-#include "imports.h"
+#include "nocturne.h"
 
-uint32_t recomp_host_thunk(recomp_func_t f);
-uint32_t shims_alloc(uint32_t size);
-HWND shims_hwnd(uint32_t v);
-void video_fit_window(HWND hwnd, uint32_t w, uint32_t h);
-HWND video_window(void);
+/* The shim model (native32): arguments at g_esp, cdecl, so only the return
+ * address is popped. Guest memory is the host's: a guest VA is a pointer. */
+#define RET(v) (g_eax = (uint32_t)(v))
+#define STDRET(n) (g_esp += 4 + 4 * (n))
+static uint32_t shims_alloc(uint32_t size) { return (uint32_t)(uintptr_t)calloc(1, size); }
 
 /* ============================================================
  * State
  * ============================================================ */
 
 static struct {
-    HWND     hwnd;
-    uint32_t table;             /* APIDLLinit pointer table (sim VA), §2 */
+    HWND     hwnd, dev_wnd;
+    uint32_t table;
+    uint32_t* shown;           /* the last frame, read back for noct_show */             /* APIDLLinit pointer table (sim VA), §2 */
     uint32_t w, h;
     uint32_t row_table;         /* exe row table (sim VA) */
     uint32_t saved_rows;        /* its original contents (sim VA) */
@@ -301,6 +302,8 @@ static void drop_device(void) {
     g_nv = g_ni = 0;
     REL(R.master); REL(R.sysmem); REL(R.depth); REL(R.back); REL(R.dev);
     R.cur_tex = NULL;
+    free(R.shown);
+    R.shown = NULL;
 }
 
 static void clear_texture_cache(void);
@@ -316,8 +319,10 @@ static int make_device(uint32_t w, uint32_t h) {
     if (!R.d3d) { fprintf(stderr, "[renderer] Direct3DCreate9 failed\n"); return 0; }
     clear_texture_cache();
     drop_device();
-    if (!R.hwnd) R.hwnd = video_window();
-    video_fit_window(R.hwnd, w, h);
+    /* The device draws offscreen, on a window of its own that is never shown:
+     * the game's window belongs to the presenter (its swap chain). */
+    if (!R.dev_wnd)
+        R.dev_wnd = CreateWindowExA(0, "STATIC", "nocturne-d3d9", WS_POPUP, 0, 0, 8, 8, NULL, NULL, NULL, NULL);
 
     D3DPRESENT_PARAMETERS pp;
     memset(&pp, 0, sizeof(pp));
@@ -326,7 +331,7 @@ static int make_device(uint32_t w, uint32_t h) {
     pp.BackBufferFormat = D3DFMT_X8R8G8B8;
     pp.BackBufferCount = 1;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-    pp.hDeviceWindow = R.hwnd;
+    pp.hDeviceWindow = R.dev_wnd;
     pp.Windowed = TRUE;
     pp.EnableAutoDepthStencil = TRUE;
     pp.AutoDepthStencilFormat = D3DFMT_D24X8;
@@ -336,7 +341,7 @@ static int make_device(uint32_t w, uint32_t h) {
     /* Pre-transformed vertices never touch the vertex pipeline, so software
      * vertex processing costs nothing and is accepted more widely. */
     DWORD flags = D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE;
-    HRESULT hr = IDirect3D9_CreateDevice(R.d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, R.hwnd,
+    HRESULT hr = IDirect3D9_CreateDevice(R.d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, R.dev_wnd,
                                          flags, &pp, &R.dev);
     if (FAILED(hr)) {
         fprintf(stderr, "[renderer] CreateDevice %ux%u failed (%08lX), desktop %ux%u fmt %d, "
@@ -490,7 +495,7 @@ API(APIDLLInformation) {
 }
 
 API(APIDLLinit) {
-    R.hwnd = shims_hwnd(ARG(0));
+    R.hwnd = (HWND)(uintptr_t)ARG(0);
     R.table = shims_alloc(0x8C);                    /* the DLL keeps a copy */
     memcpy((void*)ADDR(R.table), (void*)ADDR(ARG(1)), 0x8C);
     tset(T_ALPHA, 0xFF);
@@ -552,37 +557,24 @@ API(APIDLLsetVideoMode) {
     DONE(make_device(640, 480));
 }
 
-/* RECOMP_SHOT=<dir>: every 30th presented frame as a BMP, like video.c does
- * for the DirectDraw path. */
-static void shot(void) {
-    static int n = 0;
-    const char* dir = getenv("RECOMP_SHOT");
-    if (!dir || n++ % 30) return;
+/* The finished frame to the presenter (host.c noct_show), read back. */
+static void show(void) {
     D3DLOCKED_RECT lr;
     if (FAILED(IDirect3DDevice9_GetRenderTargetData(R.dev, R.back, R.sysmem)) ||
         FAILED(IDirect3DSurface9_LockRect(R.sysmem, &lr, NULL, D3DLOCK_READONLY)))
         return;
-    char path[MAX_PATH];
-    snprintf(path, sizeof(path), "%s\\d3d_%05d.bmp", dir, n - 1);
-    FILE* f = fopen(path, "wb");
-    if (f) {
-        BITMAPINFOHEADER bh = { sizeof(bh), (LONG)R.w, -(LONG)R.h, 1, 32, BI_RGB };
-        uint32_t img = R.w * 4 * R.h;
-        BITMAPFILEHEADER fh = { 0x4D42, 14 + sizeof(bh) + img, 0, 0, 14 + sizeof(bh) };
-        fwrite(&fh, 14, 1, f);
-        fwrite(&bh, sizeof(bh), 1, f);
-        for (uint32_t y = 0; y < R.h; y++)
-            fwrite((uint8_t*)lr.pBits + y * (uint32_t)lr.Pitch, R.w * 4, 1, f);
-        fclose(f);
-    }
+    if (!R.shown) R.shown = (uint32_t*)malloc((size_t)R.w * R.h * 4);
+    for (uint32_t y = 0; y < R.h; y++)
+        memcpy(R.shown + (size_t)y * R.w, (uint8_t*)lr.pBits + y * (uint32_t)lr.Pitch, (size_t)R.w * 4);
     IDirect3DSurface9_UnlockRect(R.sysmem);
+    present_frame f = { R.shown, (int)R.w, (int)R.h, 32, (int)R.w * 4, NULL, 0, 0 };
+    noct_show(R.hwnd, &f);
 }
 
 API(APIDLLtoggle) {
     if (R.dev && !R.locked) {
         flush();
-        shot();
-        IDirect3DDevice9_Present(R.dev, NULL, NULL, NULL, NULL);
+        show();
     }
     DONE(1);
 }
@@ -754,10 +746,10 @@ API(APIDLLrestoreZBuffer) {
 }
 
 /* ============================================================
- * GetProcAddress
+ * GetProcAddress: the renderer DLL's exports, as shims (host.c)
  * ============================================================ */
 
-static const struct { const char* name; recomp_func_t fn; } k_api[] = {
+native32_shim_t g_renderer_shims[] = {
 #define E(n) { #n, n }
     E(APIDLLInformation), E(APIDLLinit), E(APIDLLkill), E(APIDLLtoggle),
     E(APIDLLsetVideoMode), E(APIDLLsetVideoMode2), E(APIDLLrestoreVideoMode),
@@ -772,14 +764,4 @@ static const struct { const char* name; recomp_func_t fn; } k_api[] = {
     E(APIDLLbuildCardList), E(APIDLLlockHoldBuffer), E(APIDLLunlockHoldBuffer),
 #undef E
 };
-
-uint32_t video_renderer_proc(const char* name) {
-    static uint32_t thunk[sizeof(k_api) / sizeof(k_api[0])];
-    for (unsigned i = 0; name && i < sizeof(k_api) / sizeof(k_api[0]); i++)
-        if (!strcmp(name, k_api[i].name)) {
-            if (!thunk[i]) thunk[i] = recomp_host_thunk(k_api[i].fn);
-            return thunk[i];
-        }
-    fprintf(stderr, "[renderer] GetProcAddress(%s) -> not provided\n", name ? name : "?");
-    return 0;
-}
+const int g_renderer_nshims = (int)(sizeof g_renderer_shims / sizeof g_renderer_shims[0]);

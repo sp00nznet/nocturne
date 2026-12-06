@@ -1,217 +1,136 @@
-# Nocturne — Static Recompilation
+# Nocturne: Static Recompilation
 
-**A from-the-binary static recompilation of _Nocturne_ (1999, Terminal Reality) —
-lifting `nocturne.exe` back to C so it runs natively on Windows 11.**
-
-Nocturne is one of the hardest games of its generation to actually play today. It
-never got a modern re-release, it wants DirectDraw and a Voodoo-era rasteriser,
-and the community keeps it alive with shims. This project takes the other route:
-recompile the binary into readable C, and put a modern renderer behind the
-interface the engine already exposes.
-
-> Part of the [pcrecomp](https://github.com/sp00nznet/pcrecomp) family of PC
-> static-recompilation projects (civ · dinopark · elfish · fury3 · hellbender ·
-> gta · recoil · crimsonskies · black & white · …). Terminal Reality's earlier
-> voxel engine is already covered by [fury3](https://github.com/sp00nznet/fury3)
-> and [hellbender](https://github.com/sp00nznet/hellbender); Nocturne is the same
-> studio, three years and one complete engine rewrite later.
-
----
+Static recompilation of **Nocturne** (Terminal Reality, 1999) from its
+shipping `nocturne.exe` to native C. The exe is lifted whole by the
+[pcrecomp](https://github.com/sp00nznet/pcrecomp) toolchain (its `main`
+branch, no IDA), and one 32-bit host runs it with the game's image at its own
+addresses. The renderer DLL the engine loads (`tridx7.dll`) is answered by a
+Direct3D 9 port of its 37-call API, and DirectDraw by a small object of the
+host's own. No emulator, no wrapper DLLs. It builds from **your own two CDs**,
+without running their installer.
 
 ## Status
 
-🟢 **Phase 7 — in game.** Boot → main menu → New Game → *Volume 1: Dark Reign
-of the Vampire King* → the in-engine intro cinematic → **the Stranger under player
-control in the Spookhouse HQ**, the first playable scene. 6,276
-functions lift with 0 errors into one native x64 executable that maps Nocturne's
-real 42 MB image at `0x00400000` and runs it.
+**v0.1.0 (unreleased), pre-alpha.** The recompiled game boots to its menus,
+starts Volume 1 and plays its opening in the Spookhouse HQ: the intro
+cinematic with subtitles, then the Stranger under the player's control,
+walked from the Colonel's office to the front desk. Tested only on netlab VMs
+without a GPU (Direct3D on WARP, about 5 frames a second), not yet on real
+hardware. It can still crash in the HQ: about one run in three in session-0
+tests faulted in a z-buffer span routine (docs/bringup.md, "Open").
 
-![The Volume 1 intro, running recompiled](docs/img/intro.png)
-![Walking the Stranger through the Spookhouse HQ](docs/img/gameplay.png)
-![The same scene through the native D3D9 renderer](docs/img/intro_d3d9.png)
+![The main menu](docs/img/menu.png)
+![Volume 1's opening in the Spookhouse HQ, recompiled](docs/img/hq.png)
+![The Stranger walked from the Colonel's office to the front desk (Direct3D 9 on WARP)](docs/img/hq-walk.png)
 
-What it took, since the engine first reached its renderer:
+| Stage | State |
+|---|---|
+| Version recompiled | 1.0 from the two 1999 CDs (`nocturne.exe` SHA-1 `b73ee147...`, Watcom C/C++ 32); no disc check |
+| Lift | 13,245 functions in the dispatch table (5,383 lifted bodies, 7,862 aliases into them), **0 errors**; pcrecomp `disasm32` and `drive32`, seeded from Watcom's static-initializer table |
+| Host | pcrecomp `native32`, 32-bit, the guest mapped 1:1 at 0x00400000; every import bound |
+| Boot | the engine's own start-up to the TRI logo, the main menu and the story menu |
+| In game | Volume 1: the loading screen, the HQ cinematic with subtitles, the HQ under keyboard control; an intermittent crash in a span routine |
+| Renderer | `tridx7.dll`'s API on Direct3D 9; with no D3D9 device (or `--software`) the engine's own software renderer |
+| Window | pcrecomp's shared presenter: resizable, any size, the 4:3 picture kept whole; Alt+Enter full screen, F10 settings; `--classic` the original window |
+| Pad | an Xbox controller as the game's default keys (`controller.ini`, F10 to edit); not yet tried with a real pad |
+| Sound | DirectSound, the engine's own mixer (music and effects in one stream); `--wav FILE` writes what it plays, proved in muted runs |
+| Setup | `Setup.cmd` from the discs' images, a disc drive, or an install made from them |
 
-* **DirectDraw** (`src/runtime/video.c`) — the exe draws its 2D into a locked
-  surface itself, so DirectDraw is only a presentation surface: fake COM objects
-  in simulated memory whose vtables are host thunks, presented through GDI.
-* **The renderer DLL** (`src/runtime/renderer.c`) — the 37-call `APIDLL*` API,
-  reverse-engineered from `tridx7.dll` into [docs/RENDERER_API.md](docs/RENDERER_API.md)
-  and reimplemented on Direct3D 9 fixed function. It renders the intro and the
-  HQ (textures, fog, depth, the 2D subtitle overlay through frame locking). With
-  no D3D9 adapter — or `RECOMP_SOFTWARE=1` — the engine falls back to its own
-  software renderer, which is what the first screenshot shows.
-* **Seven toolchain bugs**, all fixed upstream in pcrecomp — among them a 32-bit
-  `push es` lifted as a 2-byte push, `add` never publishing its carry to the
-  following `adc`, static flag state leaking across jump targets (it swallowed
-  every keypress), an unresolved-call path that popped a return address it never
-  pushed (it skipped ~90 C++ static constructors), and `fild/fistp qword` going
-  through a 53-bit double (it moved clipped vertices off-screen). See
-  **[docs/PHASE7.md](docs/PHASE7.md)**.
+Not yet: widescreen. The rooms are pre-rendered 4:3 backgrounds, so a wider
+window shows bars at the sides rather than more of the room. Nocturne 1.01 (the
+patch) is not supported: the lift is built from the discs' 1.0.
 
-| Phase | What | State |
-|------:|------|:-----:|
-| 0 | Reconnaissance — PE analysis, imports, compiler ID, engine seams | ✅ done |
-| 1 | Disassembly + symbol recovery — 5,494 funcs, 253 named, 522 file-attributed | ✅ done |
-| 2 | POD archive reader — both formats, 41 archives, 12,383 files | ✅ done |
-| 3 | Lift to C — 6,027 funcs, 903,247 lines, 0 errors, compiles clean | ✅ done |
-| 4 | Shim layer — 171 derived import bridges, 42 MB BSS image, first execution | ✅ done |
-| 5 | Build & link — one native exe, CMake + Ninja | ✅ done |
-| 6 | Renderer — the 37-call `APIDLL*` interface, natively on D3D9 | 🟢 renders the intro and HQ |
-| 7 | Bring-up — boot, menus, New Game, the Volume 1 intro, player control | 🟢 in game |
+[docs/bringup.md](docs/bringup.md) is the log of each wall and its fix.
 
-The earlier phases found bugs in the *shared* toolchain too. See
-**[docs/PHASE3.md](docs/PHASE3.md)** and **[docs/PHASE4.md](docs/PHASE4.md)** —
-including the bugs these phases found in the *shared* toolchain, all fixed
-upstream. Four are worth naming:
+## Getting Started
 
-* `shl` computed its carry flag at a hardcoded 32-bit width, so CF came out 0
-  for every narrow left shift in every project on the toolchain.
-* The PE loader tested `SizeOfRawData == 0` for "uninitialized section", true of
-  MSVC's `.bss` by coincidence and false of Watcom's — on Nocturne it would have
-  copied 42 MB out of a 1.9 MB buffer, over the BSS.
-* `ebp` was lifted as a *per-function local*. That is indistinguishable from the
-  truth for a well-behaved function, and wrong the moment an optimising compiler
-  scatters one function's blocks across the image: every block addresses the same
-  frame through `ebp`, and a private copy starting at 0 turns `[ebp-0x20]` into a
-  read of `0xFFFFFFE0`.
-* `PUSHFD` rebuilt EFLAGS from the arithmetic-flag model and dropped bit 21.
-  Toggling that bit and reading it back is how a binary of this era asks whether
-  `CPUID` exists — so the answer was always "no", and Nocturne put up *"This CPU
-  does not have an MMX unit"* and quit.
+You need **your own Nocturne CDs** (the 1999 two-disc release), as the discs
+in a drive, images of them (`.mdf`, `.iso` or `.bin`; Alcohol 120%'s raw
+`.mdf` works), or a full install made from them without the 1.01 patch.
+Nothing from the game is in this repository or downloaded for you, and no
+generated source: the lifted C is made on your machine into the gitignored
+`src/recomp/gen/`. Windows only.
 
-## Why Nocturne is a better target than it looks
+### The installer
 
-Three findings from [Phase 0](docs/PHASE0.md) decide the whole shape of this project.
+Download the installer from the
+[latest release](https://github.com/sp00nznet/nocturne/releases/latest) and run
+it. It asks for the folder holding your disc images (or a drive, or an
+install), downloads this repository and builds it with the setup script below,
+so the result is the same.
 
-**1. The GPU seam already exists.** Nocturne loads its rasteriser as a DLL —
-`rendererDLLPath=tridx7.dll` in `SYSTEM/nocturne.ini` — and the four rasterisers
-that shipped with the game (DirectX 7, DirectX 6, generic D3D, and 3dfx Glide)
-all export the *same* 37-function C API: `APIDLLinit`, `APIDLLbeginScene`,
-`APIDLLdrawPolyList`, `APIDLLselectTexture`, `APIDLLlockFrame`, and so on. The
-exe itself imports exactly one DirectDraw function and no Direct3D at all. So
-"port the renderer" is not an archaeology project against inlined D3D7 calls —
-it is a clean implementation of 37 documented-by-example functions, with four
-reference implementations to read, one of which (Glide) proves the interface
-carries no D3D assumptions.
+### The setup script
 
-**2. It's cdecl, not `__watcall`.** The binary is Watcom C/C++32 (linker 2.18,
-`AUTO`/`DGROUP` sections), and Watcom's default register calling convention would
-have been a real problem for a stack-oriented lifter. It isn't used here: of
-~4,400 sampled call sites, 4,225 pass arguments on the stack and every single
-`ret` is a bare `ret` with no stack adjustment. Caller-cleans-stack, i.e. cdecl.
-The existing pcrecomp `lift32` pipeline applies without convention work.
+1. Download this repository (the green **Code** button, then **Download ZIP**)
+   and unzip it somewhere with 4 GB free.
+2. Double-click **`Setup.cmd`**.
+3. Play with the **`Nocturne`** shortcut in that folder.
 
-**3. The binary names its own functions.** The retail build shipped with
-`assert()` live, and the house style for assert messages was
-`CClass::method - what went wrong`. Every one of those sites left a `__FILE__`
-literal and a message in the data segment:
+The script checks for Python 3.10+ (`pefile`, `capstone`), git and the Visual
+Studio 2022 C++ tools and **asks** before installing any of them. It clones
+pcrecomp beside the repo (`main`) and asks where the game is (a disc in a
+drive is found by itself). Discs or their images are unpacked into `game\`
+by `tools\discs.py`, which reads the InstallShield cabinets directly (with one
+drive it asks for disc 2); an install is linked as `game\`. Then it checks
+`nocturne.exe` is the 1.0 build, catalogs, lifts and builds
+`build\nocturne_recomp.exe`: 15 to 40 minutes the first time.
+`Setup.cmd -GameDir D:\Discs\Nocturne` skips the question, `-Yes` answers every
+install question. A rerun skips finished steps; if it stops, it says why, with
+the details in `setup.log`. `setup.sh` (Linux, macOS) only says there is no
+build there yet.
+
+### Step by step
+
+With Python 3.10+ (`pefile`, `capstone`), Visual Studio 2022's C++ x86 tools
+and pcrecomp cloned beside this folder as `pcrecomp`:
 
 ```
-..\core\actor.cpp    CDemonActor::customRayIntersect should not be called for this base class
-..\engine\pod.cpp    CPodFile::getAuditRecord - invalid index.  Pod not mounted?
-..\core\platfrm.cpp  CPlatform::attachActor - too many!
+py -3 tools\discs.py game D:\Discs\Nocturne   & rem the folder with both images; or a drive, or: mklink /J game <install>
+py -3 tools\catalog.py                        & rem the function catalog, about 5 minutes
+py -3 run_lift.py                             & rem the C, about a minute
+build.cmd                                     & rem build\nocturne_recomp.exe
+build\nocturne_recomp.exe --run
 ```
 
-Mining those recovers **99 original source filenames** across 7 directories, **88
-classes** and **266 method names** — and walking the string xrefs attaches 253 of
-them to actual code. We start Phase 3 with a real symbol table and a module map
-for a binary that has neither.
+Expected: `discs.py` ends with `done: game\nocturne.exe`; `catalog.py` with
+`[*] Functions: 13243`; `run_lift.py` with `13245 functions in the dispatch
+table, lift errors 0`. `build\nocturne_recomp.exe` without `--run` maps and
+binds the exe and stops (`0 unresolved`).
 
-## The data is already open
+The usual trip-ups: `py` is the Python launcher (`python` may be the Microsoft
+Store's placeholder, which opens the Store); a PATH change needs a new window;
+`build.cmd` finds Visual Studio itself and needs no developer prompt.
 
-All 41 POD archives read, 12,383 files. Two formats: 40 are POD2 (name table,
-per-file checksums, and a trailing build-audit block), and `tground.pod` alone is
-the older POD1 — the *same layout Fury³ and Hellbender use*, a survivor from the
-studio's previous engine that nobody ever re-packed. The assert string
-`Invalid pod version!` is what told us to look for a second format.
+## Usage
 
-The extension census cross-checks the module map recovered in Phase 1 almost
-one-to-one — `.KFM`↔`keyframe.cpp`, `.SKL`↔`skeleton.cpp`, `.CTH`↔`cloth.cpp`,
-`.MSN`↔`mission.cpp`, `.SET`↔`set.cpp` — which is strong mutual confirmation that
-both are real. Full census and the audit-block format: **[docs/ASSETS.md](docs/ASSETS.md)**.
-
-```bash
-py -3.11 tools/pod.py --selftest                       # round-trips both formats
-py -3.11 tools/pod.py list    _game/Nocturne/music.pod
-py -3.11 tools/pod.py extract _game/Nocturne/STARTUP.POD _extracted/startup
+```
+build\nocturne_recomp.exe --run                    the game, in a window (Alt+Enter: full screen)
+build\nocturne_recomp.exe --run --classic          the original 640x480 window, no presenter or pad
+build\nocturne_recomp.exe --run --software         the engine's own software renderer
+build\nocturne_recomp.exe --run --game D:\Nocturne another copy than game\
 ```
 
-## Recon numbers
+F10 opens the settings (scaling, full screen, the pad). F11 and F12 stay the
+game's own gamma keys. For unattended runs: `--headless` (a desktop of its
+own), `--mute`, `--key VK@S[+MS]` (a key posted S seconds after the first
+frame, held MS), `--shot S FILE.bmp`, `--wav FILE`, `--fps`, `--watchdog S`.
+`tools\vm.sh` runs one on a netlab test VM.
 
-| | Nocturne | Hellbender (for comparison) |
-|---|---|---|
-| Format | PE32, i386, Windows GUI | same |
-| Size | 1.86 MB | 1.68 MB |
-| Compiler / linker | **Watcom C/C++32**, link 2.18 | MSVC, link 3.10 |
-| Image base / entry | `0x00400000` / `0x00567152` | `0x00400000` / `0x004ADD30` |
-| Imports | **171 across 8 DLLs** | 507 across 11 |
-| Functions (IDA) | **5,494** (673 library, 190 thunks) | 5,221 |
-| Static BSS | **42 MB** | — |
-| Renderer | swappable DLL, 37-call C API | in-binary software voxel |
+## Building from source
 
-Full writeup: **[docs/PHASE0.md](docs/PHASE0.md)**.
+`build.cmd` configures and builds with CMake and Ninja from Visual Studio
+2022's `amd64_x86` environment (`BUILD_DIR`, `BUILD_TYPE` and `CMAKE_ARGS`
+override; `-DPCRECOMP=<path>` if pcrecomp is not beside this folder). The
+netlab farm builds it with clang-cl the same way (`netlab build nocturne`).
 
-## Tools
-
-Project-specific tools live in `tools/`; everything general lives upstream in
-[pcrecomp](https://github.com/sp00nznet/pcrecomp).
-
-```bash
-# Recover the original source-file map and C++ symbol names from assert strings
-py -3.11 tools/mine_symbols.py analysis/nocturne.exe analysis/symbols.json
-
-# Attach those names back to code via IDA string xrefs (needs IDA + idalib)
-py -3.11 tools/ida_name_from_asserts.py analysis/nocturne.exe analysis/named.json
-
-# Read the game's POD archives (both formats, stdlib only)
-py -3.11 tools/pod.py --selftest
-py -3.11 tools/pod.py list _game/Nocturne/music.pod
-
-# Lift the whole binary to C (needs analysis/ida_funcs.json from the step above)
-py -3.11 run_lift.py analysis/nocturne.exe src/recomp/gen
-
-# Generate the 171 import bridges (arg counts derived from the SDK import libs)
-py -3.11 gen_imports.py
-
-# Build the native executable
-cmake -S . -B build -G Ninja && cmake --build build
-build/nocturne_recomp.exe analysis/nocturne.exe
-
-# Function catalog + bounds (pcrecomp)
-py -3.11 ../tools/tools/ida/ida_funcs.py analysis/nocturne.exe analysis/ida_funcs.json
-```
-
-## Building
-
-You provide your own legally-obtained copy of Nocturne. **This repo ships no game
-code and no game assets** — not the executable, not the renderer DLLs, not the
-POD archives. Drop your `nocturne.exe` into `analysis/` and run the tools above;
-everything in `analysis/` is gitignored for exactly this reason.
-
-There is nothing to build yet. Phase 5 is where that changes.
-
-## Known costs
-
-Honest accounting of what makes this hard:
-
-* **42 MB of BSS.** The engine's pools are static, not heap. The lifted image
-  needs a real reserved static region, not a `malloc` at startup.
-* **Watcom CRT.** 673 FLIRT-identified library functions. These get shimmed to
-  the host CRT rather than lifted, and that shim boundary is the one place
-  Watcom's register calling convention can still bite.
-* **5,494 functions.** 2.6× Fury³, a little larger than Hellbender. The pipeline
-  is proven at this scale but it is not a weekend.
-* **Watcom PE quirk.** Every section header has `VirtualSize = 0` with the real
-  size in `SizeOfRawData`. Tooling that walks sections must handle it — pcrecomp's
-  `pe_analyze.py` currently reports a zero-length code range on this binary.
+How it works, and the history: [docs/bringup.md](docs/bringup.md) (this
+lift); [docs/PHASE0.md](docs/PHASE0.md) to [docs/PHASE7.md](docs/PHASE7.md)
+(the first lift, from a 1.01 copy through an older pipeline); the renderer
+DLL's API in [docs/RENDERER_API.md](docs/RENDERER_API.md); the POD archives in
+[docs/ASSETS.md](docs/ASSETS.md) (`tools\pod.py` reads both formats).
 
 ## License
 
-Tooling and original code in this repo: MIT. _Nocturne_ and all of its assets are
-the property of their respective owners; none are included here. This is a
-preservation and interoperability project.
-
----
-
-*Part of [pcrecomp](https://github.com/sp00nznet/pcrecomp) — "everything old is new again."*
+MIT for this repository's own code ([LICENSE](LICENSE)). Nocturne is
+© 1999 Terminal Reality; none of its files, and nothing generated from them,
+is in this repository.

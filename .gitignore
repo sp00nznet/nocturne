@@ -14,6 +14,8 @@ _iso/
 _game/
 _extracted/
 gamedata/
+game/
+work/
 
 # --- Derived analysis artifacts (regenerate from your own copy) ---
 analysis/*.json
@@ -49,5 +51,8 @@ __pycache__/
 Thumbs.db
 .DS_Store
 
-# --- Generated import bridge layer (regenerate: py -3 gen_imports.py) ---
-src/runtime/imports_gen.c
+# --- Setup output ---
+setup.log
+*.lnk
+*.mdf
+*.mds
